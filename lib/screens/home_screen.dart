@@ -1,11 +1,18 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../database/database_helper.dart';
 import '../models/jadwal_model.dart';
 import '../models/log_ibadah_model.dart';
 import '../services/api_service.dart';
 import '../services/notification_service.dart';
+import 'doa_screen.dart';
+import 'kiblat_screen.dart';
+import 'quran_screen.dart';
+import 'statistik_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -25,8 +32,10 @@ class _HomeScreenState extends State<HomeScreen> {
   List<LogIbadah> _logs = [];
   bool _isLoading = true;
   bool _notificationsEnabled = false;
+  bool _preAdzanEnabled = false;
   bool _notificationBusy = true;
   String? _errorMessage;
+  String? _quranBookmark;
 
   String get _dateKey => DateFormat('yyyy-MM-dd').format(_today);
 
@@ -35,13 +44,49 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     _initializeNotifications();
     _loadToday();
+    _loadQuranBookmark();
+  }
+
+  Future<void> _loadQuranBookmark() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final saved = preferences.getString('quran.last_read');
+      if (saved == null) return;
+      final bookmark = jsonDecode(saved);
+      if (bookmark is! Map) return;
+      final name = bookmark['surahName']?.toString();
+      final surah = bookmark['surah']?.toString();
+      final ayah = bookmark['ayah']?.toString();
+      if (!mounted) return;
+      setState(() {
+        _quranBookmark = name != null
+            ? '$name · Ayat $ayah'
+            : 'Surah $surah · Ayat $ayah';
+      });
+    } catch (error) {
+      _showMessage('Gagal membaca penanda Al-Qur’an: ${_readableError(error)}');
+    }
+  }
+
+  Future<void> _openQuran() async {
+    await Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => const QuranScreen()));
+    await _loadQuranBookmark();
+  }
+
+  void _openScreen(Widget screen) {
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => screen));
   }
 
   Future<void> _initializeNotifications() async {
     try {
       final enabled = await _notificationService.initialize();
+      final preAdzanEnabled = await _notificationService.isPreAdzanEnabled();
       if (!mounted) return;
-      setState(() => _notificationsEnabled = enabled);
+      setState(() {
+        _notificationsEnabled = enabled;
+        _preAdzanEnabled = preAdzanEnabled;
+      });
       final schedule = _schedule;
       if (enabled && schedule != null) {
         await _scheduleNotifications(schedule, _today);
@@ -142,7 +187,37 @@ class _HomeScreenState extends State<HomeScreen> {
       _showMessage(
         count == 0
             ? 'Semua waktu sholat hari ini telah terlewat.'
-            : 'Pengingat waktu sholat hari ini telah dijadwalkan ($count).',
+            : 'Notifikasi sholat hari ini telah dijadwalkan ($count).',
+      );
+    } catch (error) {
+      _showMessage('Gagal mengatur pengingat: ${_readableError(error)}');
+    } finally {
+      if (mounted) setState(() => _notificationBusy = false);
+    }
+  }
+
+  Future<void> _togglePreAdzan(bool enabled) async {
+    if (_notificationBusy) return;
+    setState(() => _notificationBusy = true);
+    try {
+      if (_notificationsEnabled) {
+        final schedule = _schedule;
+        if (schedule == null) {
+          throw StateError('Jadwal sholat belum dimuat.');
+        }
+        await _notificationService.jadwalkanSemuaSholat(
+          schedule,
+          _today,
+          preAdzanEnabled: enabled,
+        );
+      }
+      await _notificationService.setPreAdzanEnabled(enabled);
+      if (!mounted) return;
+      setState(() => _preAdzanEnabled = enabled);
+      _showMessage(
+        enabled
+            ? 'Pengingat 5 menit sebelum adzan diaktifkan.'
+            : 'Pengingat 5 menit sebelum adzan dinonaktifkan.',
       );
     } catch (error) {
       _showMessage('Gagal mengatur pengingat: ${_readableError(error)}');
@@ -183,19 +258,43 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _setPrayerStatus(LogIbadah log, bool isCompleted) async {
     try {
-      await _database.updateLog(
-        LogIbadah(
-          id: log.id,
-          tanggal: log.tanggal,
-          namaSholat: log.namaSholat,
-          isSelesai: isCompleted,
-          catatan: log.catatan,
-        ),
+      final now = DateTime.now();
+      if (isCompleted && _schedule == null) {
+        throw StateError('Jadwal sholat belum dimuat untuk menilai ketepatan.');
+      }
+      await _database.updatePrayerStatus(
+        log,
+        isCompleted: isCompleted,
+        isOnTime: isCompleted && _isWithinPrayerWindow(log.namaSholat, now),
+        completedAt: isCompleted ? now : null,
       );
       await _refreshLogs();
     } catch (error) {
       _showMessage('Gagal memperbarui checklist: ${_readableError(error)}');
     }
+  }
+
+  bool _isWithinPrayerWindow(String prayerName, DateTime now) {
+    final schedule = _schedule;
+    if (schedule == null) return false;
+    final prayerIndex = DatabaseHelper.prayerNames.indexOf(prayerName);
+    if (prayerIndex < 0) return false;
+
+    DateTime scheduledTime(String name) {
+      final parts = schedule.waktuSholat[name]!.split(':');
+      if (parts.length != 2) {
+        throw FormatException('Format jadwal sholat "$name" tidak valid.');
+      }
+      final hour = int.parse(parts[0]);
+      final minute = int.parse(parts[1]);
+      return DateTime(now.year, now.month, now.day, hour, minute);
+    }
+
+    final startsAt = scheduledTime(prayerName);
+    if (now.isBefore(startsAt)) return false;
+    if (prayerIndex == DatabaseHelper.prayerNames.length - 1) return true;
+    final nextPrayer = DatabaseHelper.prayerNames[prayerIndex + 1];
+    return now.isBefore(scheduledTime(nextPrayer));
   }
 
   Future<void> _editNote(LogIbadah log) async {
@@ -329,6 +428,10 @@ class _HomeScreenState extends State<HomeScreen> {
               completedCount: completedCount,
               progress: progress,
             ),
+            const SizedBox(height: 14),
+            _buildQuickAccess(),
+            const SizedBox(height: 10),
+            _buildPreAdzanSetting(),
             const SizedBox(height: 24),
             Row(
               children: [
@@ -372,6 +475,108 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildQuickAccess() {
+    final actions = [
+      _HomeAction(
+        label: 'Statistik',
+        icon: Icons.insights_rounded,
+        onTap: () => _openScreen(const StatistikScreen()),
+      ),
+      _HomeAction(
+        label: 'Arah Kiblat',
+        icon: Icons.explore_rounded,
+        onTap: () => _openScreen(const KiblatScreen()),
+      ),
+      _HomeAction(
+        label: 'Al-Qur’an',
+        icon: Icons.menu_book_rounded,
+        onTap: _openQuran,
+      ),
+      _HomeAction(
+        label: 'Doa harian',
+        icon: Icons.volunteer_activism_rounded,
+        onTap: () => _openScreen(const DoaScreen()),
+      ),
+    ];
+    return Column(
+      children: [
+        GridView.count(
+          crossAxisCount: 2,
+          crossAxisSpacing: 10,
+          mainAxisSpacing: 10,
+          childAspectRatio: 2.45,
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          children: actions.map((action) {
+            return Card(
+              margin: EdgeInsets.zero,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(20),
+                onTap: action.onTap,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  child: Row(
+                    children: [
+                      Icon(action.icon, color: const Color(0xFF047857)),
+                      const SizedBox(width: 10),
+                      Flexible(
+                        child: Text(
+                          action.label,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 10),
+        Card(
+          margin: EdgeInsets.zero,
+          child: ListTile(
+            leading: const CircleAvatar(
+              backgroundColor: Color(0xFFE9F5EF),
+              child: Icon(Icons.bookmark_rounded, color: Color(0xFF047857)),
+            ),
+            title: const Text(
+              'Lanjutkan bacaan',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+            subtitle: Text(_quranBookmark ?? 'Buka mushaf Al-Qur’an'),
+            trailing: const Icon(Icons.arrow_forward_rounded),
+            onTap: _openQuran,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPreAdzanSetting() {
+    return Card(
+      margin: EdgeInsets.zero,
+      child: SwitchListTile(
+        secondary: const Icon(
+          Icons.notifications_active_outlined,
+          color: Color(0xFF047857),
+        ),
+        title: const Text(
+          'Pengingat sebelum adzan',
+          style: TextStyle(fontWeight: FontWeight.w700),
+        ),
+        subtitle: Text(
+          _notificationsEnabled
+              ? 'Ingatkan 5 menit sebelum setiap waktu sholat.'
+              : 'Aktifkan pengingat utama untuk menjadwalkan notifikasi.',
+        ),
+        value: _preAdzanEnabled,
+        onChanged: _notificationBusy ? null : _togglePreAdzan,
+        activeThumbColor: const Color(0xFF047857),
       ),
     );
   }
@@ -622,6 +827,24 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
   }
+
+  @override
+  void dispose() {
+    _apiService.dispose();
+    super.dispose();
+  }
+}
+
+class _HomeAction {
+  const _HomeAction({
+    required this.label,
+    required this.icon,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final VoidCallback onTap;
 }
 
 class _PrayerNoteDialog extends StatefulWidget {

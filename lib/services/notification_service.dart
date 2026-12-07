@@ -12,6 +12,7 @@ class NotificationService {
 
   static final NotificationService instance = NotificationService._();
   static const _enabledPreferenceKey = 'pengingat_sholat_aktif';
+  static const _preAdzanEnabledPreferenceKey = 'pengingat_pre_adzan_aktif';
   static const _permissionRequestedKey = 'izin_notifikasi_pernah_diminta';
   static const _notificationIds = {
     'Subuh': 1,
@@ -19,6 +20,13 @@ class NotificationService {
     'Ashar': 3,
     'Maghrib': 4,
     'Isya': 5,
+  };
+  static const _preAdzanNotificationIds = {
+    'Subuh': 101,
+    'Dzuhur': 102,
+    'Ashar': 103,
+    'Maghrib': 104,
+    'Isya': 105,
   };
 
   final FlutterLocalNotificationsPlugin _plugin =
@@ -144,7 +152,24 @@ class NotificationService {
     await preferences.setBool(_enabledPreferenceKey, enabled);
   }
 
-  Future<int> jadwalkanSemuaSholat(JadwalModel jadwal, DateTime tanggal) async {
+  Future<bool> isPreAdzanEnabled() async {
+    final preferences = await SharedPreferences.getInstance();
+    return preferences.getBool(_preAdzanEnabledPreferenceKey) ?? false;
+  }
+
+  Future<void> setPreAdzanEnabled(bool enabled) async {
+    if (!enabled && _initialized) {
+      await cancelPreAdzanNotifications();
+    }
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setBool(_preAdzanEnabledPreferenceKey, enabled);
+  }
+
+  Future<int> jadwalkanSemuaSholat(
+    JadwalModel jadwal,
+    DateTime tanggal, {
+    bool? preAdzanEnabled,
+  }) async {
     _requireInitialized();
     final android = _plugin
         .resolvePlatformSpecificImplementation<
@@ -160,7 +185,9 @@ class NotificationService {
     }
 
     final now = timezone.TZDateTime.from(DateTime.now(), timezone.local);
-    final upcoming = <({int id, String nama, timezone.TZDateTime waktu})>[];
+    final shouldSchedulePreAdzan = preAdzanEnabled ?? await isPreAdzanEnabled();
+    final upcoming =
+        <({int id, String nama, timezone.TZDateTime waktu, bool isPreAdzan})>[];
 
     for (final entry in _notificationIds.entries) {
       final time = jadwal.waktuSholat[entry.key];
@@ -177,30 +204,63 @@ class NotificationService {
         parsedTime.$2,
       );
       if (scheduledTime.isAfter(now)) {
-        upcoming.add((id: entry.value, nama: entry.key, waktu: scheduledTime));
+        upcoming.add((
+          id: entry.value,
+          nama: entry.key,
+          waktu: scheduledTime,
+          isPreAdzan: false,
+        ));
+      }
+
+      if (shouldSchedulePreAdzan) {
+        final preAdzanTime = scheduledTime.subtract(const Duration(minutes: 5));
+        if (preAdzanTime.isAfter(now)) {
+          upcoming.add((
+            id: _preAdzanNotificationIds[entry.key]!,
+            nama: entry.key,
+            waktu: preAdzanTime,
+            isPreAdzan: true,
+          ));
+        }
       }
     }
 
-    for (final id in _notificationIds.values) {
+    for (final id in [
+      ..._notificationIds.values,
+      ..._preAdzanNotificationIds.values,
+    ]) {
       await _plugin.cancel(id: id);
     }
 
-    const notificationDetails = NotificationDetails(
-      android: AndroidNotificationDetails(
-        'pengingat_sholat',
-        'Pengingat Waktu Sholat',
-        channelDescription: 'Pengingat saat waktu sholat wajib tiba',
-        importance: Importance.max,
-        priority: Priority.high,
-      ),
-      iOS: DarwinNotificationDetails(),
-    );
-
     for (final notification in upcoming) {
+      final notificationDetails = NotificationDetails(
+        android: AndroidNotificationDetails(
+          notification.isPreAdzan ? 'channel_pre_adzan' : 'channel_adzan',
+          notification.isPreAdzan ? 'Pengingat Sebelum Adzan' : 'Waktu Adzan',
+          channelDescription: notification.isPreAdzan
+              ? 'Pengingat lima menit sebelum waktu sholat'
+              : 'Notifikasi saat waktu sholat tiba',
+          importance: notification.isPreAdzan
+              ? Importance.defaultImportance
+              : Importance.max,
+          priority: notification.isPreAdzan
+              ? Priority.defaultPriority
+              : Priority.high,
+          playSound: true,
+        ),
+        iOS: const DarwinNotificationDetails(),
+      );
+      final title = notification.isPreAdzan
+          ? '5 Menit Menuju Waktu ${notification.nama}'
+          : 'Waktu Sholat ${notification.nama}';
+      final body = notification.isPreAdzan
+          ? 'Bersiaplah untuk menunaikan sholat ${notification.nama} '
+                'pada pukul ${jadwal.waktuSholat[notification.nama]}.'
+          : 'Waktu ${notification.nama} telah tiba. Mari tunaikan sholat.';
       await _plugin.zonedSchedule(
         id: notification.id,
-        title: 'Waktu Sholat ${notification.nama}',
-        body: 'Waktu ${notification.nama} telah tiba. Mari tunaikan sholat.',
+        title: title,
+        body: body,
         scheduledDate: notification.waktu,
         notificationDetails: notificationDetails,
         androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
@@ -212,7 +272,17 @@ class NotificationService {
 
   Future<void> cancelAllPrayerNotifications() async {
     _requireInitialized();
-    for (final id in _notificationIds.values) {
+    for (final id in [
+      ..._notificationIds.values,
+      ..._preAdzanNotificationIds.values,
+    ]) {
+      await _plugin.cancel(id: id);
+    }
+  }
+
+  Future<void> cancelPreAdzanNotifications() async {
+    _requireInitialized();
+    for (final id in _preAdzanNotificationIds.values) {
       await _plugin.cancel(id: id);
     }
   }
@@ -225,9 +295,9 @@ class NotificationService {
       body: '11:50 WIB • Saatnya menunaikan sholat Dzuhur untuk wilayah Kab. Bekasi dan sekitarnya.',
       notificationDetails: const NotificationDetails(
         android: AndroidNotificationDetails(
-          'pengingat_sholat',
-          'Pengingat Waktu Sholat',
-          channelDescription: 'Pengingat saat waktu sholat wajib tiba',
+          'channel_adzan',
+          'Waktu Adzan',
+          channelDescription: 'Notifikasi saat waktu sholat tiba',
           importance: Importance.max,
           priority: Priority.high,
         ),

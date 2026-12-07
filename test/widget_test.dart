@@ -68,4 +68,82 @@ void main() {
     expect(cities.first.lokasi, 'KAB. BEKASI');
     client.close();
   });
+
+  test('EQuran API memetakan daftar surah, ayat, dan doa', () async {
+    final client = MockClient((request) async {
+      switch (request.url.path) {
+        case '/api/v2/surat':
+          return http.Response(
+            jsonEncode({
+              'code': 200,
+              'message': 'Ok',
+              'data': [
+                {
+                  'nomor': 1,
+                  'nama': 'Al-Fatihah',
+                  'namaLatin': 'Al-Fatihah',
+                  'jumlahAyat': 7,
+                  'tempatTurun': 'Mekah',
+                  'arti': 'Pembukaan',
+                },
+              ],
+            }),
+            200,
+          );
+        case '/api/v2/surat/1':
+          return http.Response(
+            jsonEncode({
+              'code': 200,
+              'message': 'Ok',
+              'data': {
+                'nomor': 1,
+                'nama': 'Al-Fatihah',
+                'namaLatin': 'Al-Fatihah',
+                'jumlahAyat': 7,
+                'tempatTurun': 'Mekah',
+                'arti': 'Pembukaan',
+                'ayat': [
+                  {
+                    'nomorAyat': 1,
+                    'teksArab': 'Arabic text',
+                    'teksLatin': 'Bismillah',
+                    'teksIndonesia': 'Dengan nama Allah',
+                  },
+                ],
+              },
+            }),
+            200,
+          );
+        case '/api/doa':
+          return http.Response(
+            jsonEncode({
+              'status': 'success',
+              'data': [
+                {
+                  'id': 1,
+                  'nama': 'Doa sebelum tidur',
+                  'ar': 'Arabic dua',
+                  'tr': 'Bismika robbi',
+                  'idn': 'Dengan nama-Mu, ya Tuhanku',
+                },
+              ],
+            }),
+            200,
+          );
+        default:
+          return http.Response('{}', 404);
+      }
+    });
+    final api = ApiService(client: client);
+
+    final surahs = await api.fetchSurahs();
+    final detail = await api.fetchSurahDetail(1);
+    final duas = await api.fetchDailyDuas();
+
+    expect(surahs.single.namaLatin, 'Al-Fatihah');
+    expect(detail.ayat.single.teksIndonesia, 'Dengan nama Allah');
+    expect(duas.single.latin, 'Bismika robbi');
+    expect(duas.single.terjemahan, 'Dengan nama-Mu, ya Tuhanku');
+    api.dispose();
+  });
 }
