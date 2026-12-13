@@ -12,7 +12,6 @@ class NotificationService {
 
   static final NotificationService instance = NotificationService._();
   static const _enabledPreferenceKey = 'pengingat_sholat_aktif';
-  static const _preAdzanEnabledPreferenceKey = 'pengingat_pre_adzan_aktif';
   static const _permissionRequestedKey = 'izin_notifikasi_pernah_diminta';
   static const _notificationIds = {
     'Subuh': 1,
@@ -152,24 +151,7 @@ class NotificationService {
     await preferences.setBool(_enabledPreferenceKey, enabled);
   }
 
-  Future<bool> isPreAdzanEnabled() async {
-    final preferences = await SharedPreferences.getInstance();
-    return preferences.getBool(_preAdzanEnabledPreferenceKey) ?? false;
-  }
-
-  Future<void> setPreAdzanEnabled(bool enabled) async {
-    if (!enabled && _initialized) {
-      await cancelPreAdzanNotifications();
-    }
-    final preferences = await SharedPreferences.getInstance();
-    await preferences.setBool(_preAdzanEnabledPreferenceKey, enabled);
-  }
-
-  Future<int> jadwalkanSemuaSholat(
-    JadwalModel jadwal,
-    DateTime tanggal, {
-    bool? preAdzanEnabled,
-  }) async {
+  Future<int> jadwalkanSemuaSholat(JadwalModel jadwal, DateTime tanggal) async {
     _requireInitialized();
     final android = _plugin
         .resolvePlatformSpecificImplementation<
@@ -185,7 +167,6 @@ class NotificationService {
     }
 
     final now = timezone.TZDateTime.from(DateTime.now(), timezone.local);
-    final shouldSchedulePreAdzan = preAdzanEnabled ?? await isPreAdzanEnabled();
     final upcoming =
         <({int id, String nama, timezone.TZDateTime waktu, bool isPreAdzan})>[];
 
@@ -212,16 +193,14 @@ class NotificationService {
         ));
       }
 
-      if (shouldSchedulePreAdzan) {
-        final preAdzanTime = scheduledTime.subtract(const Duration(minutes: 5));
-        if (preAdzanTime.isAfter(now)) {
-          upcoming.add((
-            id: _preAdzanNotificationIds[entry.key]!,
-            nama: entry.key,
-            waktu: preAdzanTime,
-            isPreAdzan: true,
-          ));
-        }
+      final preAdzanTime = scheduledTime.subtract(const Duration(minutes: 5));
+      if (preAdzanTime.isAfter(now)) {
+        upcoming.add((
+          id: _preAdzanNotificationIds[entry.key]!,
+          nama: entry.key,
+          waktu: preAdzanTime,
+          isPreAdzan: true,
+        ));
       }
     }
 
@@ -276,13 +255,6 @@ class NotificationService {
       ..._notificationIds.values,
       ..._preAdzanNotificationIds.values,
     ]) {
-      await _plugin.cancel(id: id);
-    }
-  }
-
-  Future<void> cancelPreAdzanNotifications() async {
-    _requireInitialized();
-    for (final id in _preAdzanNotificationIds.values) {
       await _plugin.cancel(id: id);
     }
   }

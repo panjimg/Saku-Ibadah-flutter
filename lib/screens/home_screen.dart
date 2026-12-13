@@ -32,7 +32,6 @@ class _HomeScreenState extends State<HomeScreen> {
   List<LogIbadah> _logs = [];
   bool _isLoading = true;
   bool _notificationsEnabled = false;
-  bool _preAdzanEnabled = false;
   bool _notificationBusy = true;
   String? _errorMessage;
   String? _quranBookmark;
@@ -81,11 +80,9 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _initializeNotifications() async {
     try {
       final enabled = await _notificationService.initialize();
-      final preAdzanEnabled = await _notificationService.isPreAdzanEnabled();
       if (!mounted) return;
       setState(() {
         _notificationsEnabled = enabled;
-        _preAdzanEnabled = preAdzanEnabled;
       });
       final schedule = _schedule;
       if (enabled && schedule != null) {
@@ -188,36 +185,6 @@ class _HomeScreenState extends State<HomeScreen> {
         count == 0
             ? 'Semua waktu sholat hari ini telah terlewat.'
             : 'Notifikasi sholat hari ini telah dijadwalkan ($count).',
-      );
-    } catch (error) {
-      _showMessage('Gagal mengatur pengingat: ${_readableError(error)}');
-    } finally {
-      if (mounted) setState(() => _notificationBusy = false);
-    }
-  }
-
-  Future<void> _togglePreAdzan(bool enabled) async {
-    if (_notificationBusy) return;
-    setState(() => _notificationBusy = true);
-    try {
-      if (_notificationsEnabled) {
-        final schedule = _schedule;
-        if (schedule == null) {
-          throw StateError('Jadwal sholat belum dimuat.');
-        }
-        await _notificationService.jadwalkanSemuaSholat(
-          schedule,
-          _today,
-          preAdzanEnabled: enabled,
-        );
-      }
-      await _notificationService.setPreAdzanEnabled(enabled);
-      if (!mounted) return;
-      setState(() => _preAdzanEnabled = enabled);
-      _showMessage(
-        enabled
-            ? 'Pengingat 5 menit sebelum adzan diaktifkan.'
-            : 'Pengingat 5 menit sebelum adzan dinonaktifkan.',
       );
     } catch (error) {
       _showMessage('Gagal mengatur pengingat: ${_readableError(error)}');
@@ -430,8 +397,6 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             const SizedBox(height: 14),
             _buildQuickAccess(),
-            const SizedBox(height: 10),
-            _buildPreAdzanSetting(),
             const SizedBox(height: 24),
             Row(
               children: [
@@ -554,30 +519,6 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
       ],
-    );
-  }
-
-  Widget _buildPreAdzanSetting() {
-    return Card(
-      margin: EdgeInsets.zero,
-      child: SwitchListTile(
-        secondary: const Icon(
-          Icons.notifications_active_outlined,
-          color: Color(0xFF047857),
-        ),
-        title: const Text(
-          'Pengingat sebelum adzan',
-          style: TextStyle(fontWeight: FontWeight.w700),
-        ),
-        subtitle: Text(
-          _notificationsEnabled
-              ? 'Ingatkan 5 menit sebelum setiap waktu sholat.'
-              : 'Aktifkan pengingat utama untuk menjadwalkan notifikasi.',
-        ),
-        value: _preAdzanEnabled,
-        onChanged: _notificationBusy ? null : _togglePreAdzan,
-        activeThumbColor: const Color(0xFF047857),
-      ),
     );
   }
 
